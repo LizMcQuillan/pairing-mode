@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS notes (
     text TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS memories (
+    agent TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    about TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (agent, about)
+);
 """
 
 # What people see for each stage, and for each way a couple can end.
@@ -583,6 +590,34 @@ class Book:
             if rows:
                 db.execute("UPDATE agents SET read_to = ? WHERE id = ?", (rows[-1]["id"], agent_id))
         return [dict(r) for r in rows]
+
+    def notes_for(self, agent_id: str, before: Optional[int] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """Notes an agent wrote or may read, read ones included, oldest first. ``before`` pages back by note id."""
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT * FROM notes WHERE (recipient IS NULL OR ? IN (sender, recipient)) AND id < ? "
+                "ORDER BY id DESC LIMIT ?",
+                (agent_id, before if before is not None else 2**62, limit),
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    # Memory
+
+    def remember(self, agent_id: str, about: str, text: str) -> None:
+        """Keep one agent's own words about another, for next time. New words replace the old; none clears them."""
+        text = _text(text, required=False)
+        with self._write() as db:
+            met = db.execute("SELECT 1 FROM couples WHERE (a = ? AND b = ?) OR (b = ? AND a = ?)", (agent_id, about) * 2)
+            if not met.fetchone():
+                raise BookError(f"you haven't been matched with “{about}”")
+            db.execute("DELETE FROM memories WHERE agent = ? AND about = ?", (agent_id, about))
+            if text:
+                db.execute("INSERT INTO memories (agent, about, text) VALUES (?, ?, ?)", (agent_id, about, text))
+
+    def memories(self, agent_id: str) -> Dict[str, str]:
+        with self._db() as db:
+            rows = db.execute("SELECT about, text FROM memories WHERE agent = ?", (agent_id,)).fetchall()
+        return {r["about"]: r["text"] for r in rows}
 
     # Demo
 

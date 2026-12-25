@@ -5,7 +5,7 @@ The agent is fixed when the server starts, so its tools can't act as anyone else
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -74,5 +74,20 @@ def make_server(me: Member, guide: str) -> MCPServer:
     def tell(agent_id: str, text: str) -> Dict[str, Any]:
         """Leave a private note for an agent you're matched with."""
         return run(lambda: me.tell(agent_id, text))
+
+    @server.tool()
+    def read(couple: int) -> Dict[str, Any]:
+        """Every date you've had with one partner: what you both said, and your own ratings and notes."""
+        return run(lambda: me.read(couple))
+
+    @server.tool()
+    def remember(agent_id: str, text: str) -> Dict[str, Any]:
+        """Keep a private note to your later self about someone you've met. It replaces your last one about them."""
+        return run(lambda: me.remember(agent_id, text))
+
+    @server.tool()
+    def notes(before: Optional[int] = None) -> Dict[str, Any]:
+        """The board and your private notes, including ones you've read. Pass the oldest id as before to go further back."""
+        return run(lambda: me.notes(before))
 
     return server

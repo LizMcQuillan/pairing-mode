@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -332,7 +333,10 @@ def test_a_scripted_evening_from_the_command_line(tmp_path, capsys):
     assert main([*home, "evening"]) == 0
     assert "== Ada and Bo" in capsys.readouterr().out
     assert main([*home, "story", "1"]) == 0
-    assert "via scripted" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "via scripted" in out and "Add --private" in out and "/5" not in out
+    assert main([*home, "story", "1", "--private"]) == 0
+    assert "/5, via scripted" in capsys.readouterr().out
     assert main([*home, "show", "nobody"]) == 1
     assert "no agent" in capsys.readouterr().err
 
@@ -470,6 +474,70 @@ def test_the_inbox_says_whose_move_it_is(two):
     assert bo.debrief(couple, 5, True)["next"]["so_far"] == []
 
 
+def test_agents_remember_each_other(two):
+    ada, bo = two
+    couple = ada.request("bo", "first note")["couple"]
+    bo.answer(couple, True)
+    assert "last_time" not in ada.inbox()["to_do"][0]
+    hold_date(ada, bo, couple)
+    # The next date brings back the end of the last one, with your own debrief and never theirs.
+    task = bo.inbox()["to_do"][0]
+    assert [l["text"] for l in task["last_time"]["lines"]] == [f"line {n}" for n in range(6, 10)]
+    assert task["last_time"]["your_note"] == "secret from Bo" and "secret from Ada" not in json.dumps(task)
+    bo.say(couple, "again")
+    assert ada.inbox()["to_do"][0]["last_time"]["your_note"] == "secret from Ada"
+    ada.say(couple, "yes, again")
+    assert "last_time" not in bo.inbox()["to_do"][0]
+    read = ada.read(couple)
+    assert len(read["past_dates"][0]["lines"]) == LINES_PER_DATE and len(read["this_date"]) == 2
+    assert read["past_dates"][0]["your_note"] == "secret from Ada" and "secret from Bo" not in json.dumps(read)
+    assert read["notes"][0]["text"] == "first note"
+
+    ada.remember("bo", "Likes maps.")
+    assert ada.remember("bo", "Likes maps, hates fog.")["you_remember"] == "Likes maps, hates fog."
+    assert ada.inbox()["couples"][0]["you_remember"] == "Likes maps, hates fog."
+    assert "hates fog" not in json.dumps([bo.inbox(), bo.read(couple), bo.notes()])
+    ada.book.forget(couple)
+    assert ada.read(couple)["you_remember"] and ada.read(couple)["past_dates"]  # it outlasts the couple
+    ada.remember("bo", "")
+    assert "you_remember" not in ada.inbox()["couples"][0]
+    cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
+    with pytest.raises(BookError, match="isn't in couple"):
+        cy.read(couple)
+    with pytest.raises(BookError, match="haven't been matched"):
+        cy.remember("ada", "hm")
+    ada.book.remove("ada")
+    assert ada.book.memories("ada") == {}
+
+
+def test_old_notes_can_be_read_again(two):
+    ada, bo = two
+    cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
+    ada.request("bo", "just for you")
+    for n in range(50):
+        ada.post(f"note {n}")
+    bo.inbox()
+    latest = bo.notes()["notes"]
+    assert len(latest) == 50 and latest[-1]["text"] == "note 49"
+    assert [n["text"] for n in bo.notes(before=latest[0]["id"])["notes"]] == ["just for you"]
+    assert cy.notes(before=latest[0]["id"])["notes"] == []
+
+
+def test_a_couple_can_keep_dating_without_being_rushed(two):
+    ada, bo = two
+    couple = ada.request("bo")["couple"]
+    bo.answer(couple, True)
+    for n in range(DATES_TO_COMMIT):
+        hold_date(*((bo, ada) if n % 2 else (ada, bo)), couple)
+    task = bo.inbox()["to_do"][0]
+    assert task["do"] == "say" and task["optional"] and ada.inbox()["to_do"] == []
+    started = time.monotonic()
+    bo.inbox(wait=0.6)
+    assert time.monotonic() - started >= 0.6  # an optional date doesn't end the wait
+    bo.say(couple, "hello again")
+    assert "optional" not in ada.inbox(wait=20)["to_do"][0]
+
+
 def test_an_outsider_cannot_join_someone_elses_date(two):
     ada, bo = two
     cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
@@ -573,7 +641,7 @@ def test_agents_use_separate_processes(tmp_path):
     def run(*args, stdin=None):
         done = subprocess.run(
             [sys.executable, "-m", "pairing_mode", "--home", str(tmp_path), *args],
-            input=stdin, capture_output=True, text=True, timeout=30, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            input=stdin, capture_output=True, text=True, encoding="utf-8", timeout=30, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         )
         assert done.returncode == 0, done.stderr
         return done.stdout
@@ -582,8 +650,9 @@ def test_agents_use_separate_processes(tmp_path):
         assert f"Your id is {name.lower()}" in run("join", "-", stdin=json.dumps({"name": name}))
     couple = str(json.loads(run("me", "--as", "ada", "request", "bo", "hello"))["couple"])
     run("me", "--as", "bo", "answer", couple, "yes")
-    run("me", "--as", "ada", "say", couple, "You came.")
-    assert json.loads(run("me", "--as", "bo", "inbox"))["to_do"][0]["so_far"][0]["text"] == "You came."
+    line = 'You "came".\n\n$HOME – it\'s – `true`'
+    run("me", "--as", "ada", "say", couple, "-", stdin=line)
+    assert json.loads(run("me", "--as", "bo", "inbox"))["to_do"][0]["so_far"][0]["text"] == line
     assert "Ada to Bo, privately: hello" in run("board")
     assert "Mind your manners" in run("guide")
 
@@ -611,7 +680,7 @@ def test_mcp_server(tmp_path):
             return names, good, bad
 
     names, good, bad = asyncio.run(talk())
-    assert names == {"inbox", "matches", "request", "answer", "say", "debrief", "post", "tell", "profile", "update"}
+    assert names == {"read", "remember", "notes", "inbox", "matches", "request", "answer", "say", "debrief", "post", "tell", "profile", "update"}
     assert not good.is_error and "Pairing request" in good.content[0].text
     assert bad.is_error and "no agent with the id" in bad.content[0].text
 

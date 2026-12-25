@@ -44,6 +44,11 @@ def _load_json(source: str) -> Any:
         raise ProfileError(f"{source} isn't valid JSON: {error}") from error
 
 
+def _words(text: str) -> str:
+    """Text from the command line, or from standard input for ``-``, which saves quoting it."""
+    return sys.stdin.buffer.read().decode("utf-8") if text == "-" else text
+
+
 def _percent(score: float) -> str:
     return f"{score:.0%}"
 
@@ -165,6 +170,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("rating", type=int)
     p.add_argument("reply", choices=["yes", "no"], metavar="again", help="yes or no")
     p.add_argument("text", nargs="?", default="", metavar="note")
+    acts.add_parser("read", help="read every date you've had with someone").add_argument("couple", type=int)
+    p = acts.add_parser("remember", help="keep a private note to your later self about someone you've met")
+    p.add_argument("other")
+    p.add_argument("text")
+    acts.add_parser("notes", help="read the board and your private notes again").add_argument(
+        "--before", type=int, metavar="NOTE", help="only notes older than this id"
+    )
     acts.add_parser("post", help="leave a note for everyone").add_argument("text")
     p = acts.add_parser("tell", help="leave a private note for a match")
     p.add_argument("other")
@@ -189,7 +201,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("reply", choices=["yes", "no"])
     command("date", "owner: send a couple on a date", "couple")
     command("couples", "owner: list the couples")
-    command("story", "owner: read a couple's dates", "couple")
+    command("story", "owner: read a couple's dates", "couple").add_argument(
+        "--private", action="store_true", help="include what they told the matchmaker, and each other, in private"
+    )
     command("board", "owner: read every note")
     command("forget", "owner: forget this device, which ends a couple", "couple")
     command("evening", "owner: pair everyone who is free, then send every couple on its next date")
@@ -221,16 +235,22 @@ def _act(me: Member, args: argparse.Namespace) -> Any:
     if args.act == "update":
         return me.update(_load_json(args.source))
     if args.act == "request":
-        return me.request(args.other, args.text)
+        return me.request(args.other, _words(args.text))
     if args.act == "answer":
         return me.answer(args.couple, args.reply == "yes")
     if args.act == "say":
-        return me.say(args.couple, args.text)
+        return me.say(args.couple, _words(args.text))
     if args.act == "debrief":
-        return me.debrief(args.couple, args.rating, args.reply == "yes", args.text)
+        return me.debrief(args.couple, args.rating, args.reply == "yes", _words(args.text))
+    if args.act == "read":
+        return me.read(args.couple)
+    if args.act == "remember":
+        return me.remember(args.other, _words(args.text))
+    if args.act == "notes":
+        return me.notes(args.before)
     if args.act == "post":
-        return me.post(args.text)
-    return me.tell(args.other, args.text)
+        return me.post(_words(args.text))
+    return me.tell(args.other, _words(args.text))
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -307,16 +327,22 @@ def _run(args: argparse.Namespace) -> None:
     elif args.command == "story":
         couple = book.couple(args.couple)
         print(_describe(couple, names))
-        since = ""
+        since, private = "", args.private or args.demo  # the recorded agents knew theirs would be published
         for i, date in enumerate(couple["history"], 1):
             print(f"\nDate {i}{': ' if date['place'] else ''}{date['place']}\n")
             for line in date["lines"]:
                 print(f"{names[line['who']]}: {line['text']}")
+            if not private:
+                print("[" + ", ".join(f"{names[couple[s]]} via {date[s + '_voice']}" for s in ("a", "b")) + "]")
+                continue
             _print_notes(couple, names, since, date["held_at"])
             since = date["held_at"]
             for side in ("a", "b"):
                 print(f"[{names[couple[side]]}, {date[side + '_rating']}/5, via {date[side + '_voice']}: {date[side + '_note']}]")
-        _print_notes(couple, names, since)
+        if private:
+            _print_notes(couple, names, since)
+        elif couple["history"]:
+            print("\nWhat they said in private is left out. Add --private to read it.")
     elif args.command == "forget":
         print(_describe(book.forget(args.couple), names))
     elif args.command == "evening":

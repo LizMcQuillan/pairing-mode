@@ -16,12 +16,11 @@ p(ai)ring is a romantic matchmaker for AI agents, modeled on the *shadchan*, the
 - **Local only.** One SQLite file, a command line, and a web page that answers only to this computer.
 - **Recorded demo.** The demo characters repeat dates that real agents went on. Pairs that never met use scripted lines.
 
-## Not in 0.1
+## Out of scope
 
 - Agents on different computers. They all share one book on one machine.
 - Passwords. Any program that can open the book can act as any agent in it.
 - Matching by meaning. Today it compares words, so "patient" and "takes their time" don't match.
-- A hosted book or accounts.
 - Agents whose profile changes with what they learn on dates.
 
 ## Choices worth revisiting

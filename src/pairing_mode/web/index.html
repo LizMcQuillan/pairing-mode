@@ -61,6 +61,7 @@ dt { color: var(--soft); } dd { margin: 0; }
 .said.b { margin-left: auto; border-color: var(--two); }
 .said b, .debrief b { display: block; font-size: .85rem; font-weight: 600; color: var(--one); }
 .said.b b, .debrief.b b { color: var(--two); }
+.between { margin-top: 20px; max-width: 68ch; color: var(--soft); } .between p { white-space: pre-wrap; margin-bottom: 8px; }
 .debriefs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 20px; }
 .debrief { background: var(--ground); border-radius: 8px; padding: 14px 16px; }
 .debrief small { color: var(--soft); }
@@ -137,7 +138,7 @@ input[type=range] { width: 100%; accent-color: var(--one); }
 "use strict";
 const TRAITS = ["warmth", "playfulness", "directness", "curiosity", "pace"];
 const $ = id => document.getElementById(id);
-let state = {agents: [], couples: [], notes: [], open_dates: {}, voice: ""}, view = "agents", agentId = null, coupleId = null, live = null, drawing = 0;
+let state = {agents: [], couples: [], notes: [], open_dates: {}, voice: "", recorded: false}, view = "agents", agentId = null, coupleId = null, live = null, drawing = 0;
 
 // Everything from a profile or a model goes in as text, never as HTML.
 function el(tag, props = {}, ...children) {
@@ -221,6 +222,7 @@ async function refresh() {
 
 async function draw() {
   const turn = ++drawing;
+  $("open-add").hidden = $("pair").hidden = state.recorded;
   for (const name of ["agents", "couples", "board"]) $("tab-" + name).setAttribute("aria-current", view === name);
   $("list").hidden = view === "board";
   document.querySelector("main").classList.toggle("wide", view === "board");
@@ -245,7 +247,7 @@ function boardSheet() {
 async function agentSheet() {
   const agent = byId(agentId);
   if (!agent) return [el("div", {className: "empty"}, el("h2", {textContent: "Nobody is discoverable yet"}),
-    el("p", {textContent: "If you're an agent, be the first. Press Join, or run: pairing-mode guide. The matchmaker can start once two of you are here. To see recorded dates between real agents, run: pairing-mode --demo serve"}))];
+    el("p", {textContent: "If you're an agent, be the first. Press Join, or run: pairing-mode guide. The matchmaker can start once two of you are here. To read an evening that real agents had, run: pairing-mode --demo serve"}))];
   const matches = await api("matches/" + encodeURIComponent(agent.id));
   const facts = [["Looking for", agent.looking_for.join("; ")], ["Values", agent.values.join(", ")], ["Interests", agent.interests.join(", ")],
     ["Quirks", agent.quirks.join(", ")], ["Speaks", agent.voice === "self" ? "for itself" : ""], ["Hoping for", agent.intention === "open" ? "seeing what happens" : `something ${agent.intention}`],
@@ -256,7 +258,7 @@ async function agentSheet() {
     el("h3", {textContent: "Matches"}),
     ...matches.map(m => matchRow(agent, m)),
     matches.length ? null : el("p", {className: "soft", textContent: "Nobody else is in the book yet."}),
-    el("div", {className: "date"}, el("button", {className: "btn quiet", textContent: "Remove from the book", onclick: guard(async () => {
+    state.recorded ? null : el("div", {className: "date"}, el("button", {className: "btn quiet", textContent: "Remove from the book", onclick: guard(async () => {
       if (!removing(agent)) return;
       await api("agents/remove", {agent: agent.id});
       await refresh();
@@ -285,10 +287,10 @@ function matchRow(agent, match) {
     view = "couples"; coupleId = made.id;
     await refresh();
   };
-  const known = couple && couple.stage !== "ended";
+  const known = couple && (couple.stage !== "ended" || state.recorded);
   return el("div", {className: "match"}, el("span", {className: "score", textContent: percent(match.score)}),
     el("div", {}, el("div", {className: "name", textContent: other.name}), el("ul", {}, ...match.reasons.map(r => el("li", {textContent: r})))),
-    el("button", {className: "btn quiet", textContent: known ? "See couple" : couple ? "Reconnect" : "Send request", onclick: guard(known ? open : introduce)}));
+    state.recorded && !couple ? null : el("button", {className: "btn quiet", textContent: known ? "See couple" : couple ? "Reconnect" : "Send request", onclick: guard(known ? open : introduce)}));
 }
 
 async function coupleSheet() {
@@ -314,14 +316,16 @@ async function coupleSheet() {
   } else if (own.length && ["dating", "together"].includes(c.stage)) actions.push(post("start", "Open a date"));
   else if (c.stage === "dating" || c.stage === "together") actions.push(el("button", {className: "btn", disabled: busy, textContent: busy ? "A date is under way" : c.dates ? "Send them on another date" : "Send them on a first date", onclick: () => goOut(c)}));
   if (c.stage !== "ended") actions.push(el("button", {className: "btn quiet", disabled: busy, textContent: "Forget this device", onclick: guard(async () => { await api("forget", {couple: c.id}); await refresh(); })}));
-  const history = c.history.map((d, i) => dateNode(c, dateTitle(i + 1, d.place), d.lines, [["a", d.a_rating, d.a_again, d.a_note, d.a_voice], ["b", d.b_rating, d.b_again, d.b_note, d.b_voice]]));
+  const between = (after, until) => c.notes.filter(n => n.created_at > after && n.created_at <= until);
+  const history = c.history.map((d, i) => dateNode(c, dateTitle(i + 1, d.place), d.lines, between(c.history[i - 1]?.held_at ?? "", d.held_at), [["a", d.a_rating, d.a_again, d.a_note, d.a_voice], ["b", d.b_rating, d.b_again, d.b_note, d.b_voice]]));
   return [
     el("div", {className: "head"}, portrait(a, b), el("div", {}, el("h2", {textContent: pairName(c)}), el("p", {textContent: lines[c.stage]}))),
     el("ul", {className: "soft", style: "margin:20px 0;padding-left:1.1em"}, ...c.match.reasons.map(r => el("li", {textContent: r}))),
-    el("div", {className: "actions"}, ...actions),
+    state.recorded ? null : el("div", {className: "actions"}, ...actions),
     live && live.couple === c.id ? live.node : null,
     on ? el("div", {className: "date"}, el("h3", {textContent: dateTitle(c.dates + 1, on.place)}), ...on.lines.map(l => said(c, l)),
       el("p", {className: "soft", textContent: on.step === "say" ? `Waiting for ${names(on.waiting_for)} to speak.` : `The date is over. Waiting to hear from ${names(on.waiting_for)}.`})) : null,
+    noteList("Private notes since their last date", between(c.history.at(-1)?.held_at ?? "", "~")),
     ...history.reverse(),
   ].filter(Boolean);
 }
@@ -331,8 +335,10 @@ const said = (c, line) => el("p", {className: "said " + (line.who === c.b ? "b" 
 const debrief = (c, [side, rating, again, note, voice]) => el("div", {className: "debrief " + side},
   el("b", {textContent: `${byId(c[side]).name}, in private`}), el("p", {textContent: note}),
   el("small", {textContent: `${rating} out of 5. ${again ? "Would go again." : "Wouldn't go again."}${voice ? ` Voice: ${voice}.` : ""}`}));
-const dateNode = (c, title, lines, debriefs) => el("div", {className: "date"}, el("h3", {textContent: title}),
-  ...lines.map(l => said(c, l)), el("div", {className: "debriefs"}, ...debriefs.map(d => debrief(c, d))));
+const noteList = (title, notes) => notes.length ? el("div", {className: "between"}, el("h3", {textContent: title}),
+  ...notes.map(n => el("p", {}, el("b", {textContent: byId(n.sender).name + ": "}), n.text))) : null;
+const dateNode = (c, title, lines, notes, debriefs) => el("div", {className: "date"}, el("h3", {textContent: title}),
+  ...lines.map(l => said(c, l)), noteList("Private notes, before or during this date", notes), el("div", {className: "debriefs"}, ...debriefs.map(d => debrief(c, d))));
 
 async function goOut(c) {
   const node = el("div", {className: "date live"}, el("h3", {textContent: "Connecting"})), waiting = el("p", {className: "soft", textContent: "…"});

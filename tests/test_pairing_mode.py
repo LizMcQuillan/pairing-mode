@@ -129,8 +129,8 @@ def test_chemistry_outweighs_paper():
 
 
 def test_pairing_is_stable():
-    demo = json.loads((ROOT / "src/pairing_mode/demo_agents.json").read_text())
-    pool = [parse_profile(d) for d in demo]
+    evening = json.loads((ROOT / "src/pairing_mode/recorded_evening.json").read_text("utf-8"))
+    pool = [parse_profile(d) for d in evening["agents"]]
     pairs, alone = pair_everyone(pool)
     paired = [who for m in pairs for who in (m.a, m.b)]
     assert sorted(paired + alone) == sorted(p.id for p in pool)
@@ -311,37 +311,51 @@ def test_scripted_partners_never_repeat_each_other(book, tmp_path):
 # Command line and web
 
 
-def test_demo_evening_from_the_command_line(tmp_path, capsys):
+def test_the_demo_is_a_recording(tmp_path, capsys):
     home = ["--home", str(tmp_path)]
-    assert main([*home, "--demo", "evening"]) == 0
-    assert "Marginalia and Tidewater: Connected, 1 date" in capsys.readouterr().out
-    assert main([*home, "--demo", "story", "1"]) == 0
-    first = capsys.readouterr().out
-    assert "via a real AI agent, recorded" in first and "Hello, Tidewater. You wrote" in first
-    for _ in range(2):
-        assert main([*home, "--demo", "evening"]) == 0
-    assert "Marginalia and Tidewater: P(ai)red, 3 dates" in capsys.readouterr().out
-    assert main([*home, "add", str(ROOT / "examples/agent.json")]) == 0
+    for _ in range(2):  # opening it again doesn't add it twice
+        assert main([*home, "--demo", "couples"]) == 0
+        assert capsys.readouterr().out.count("Ballast and Ferrule: P(ai)red, 3 dates") == 1
+    assert main([*home, "--demo", "story", "4"]) == 0
+    story = capsys.readouterr().out
+    # Ballast took one line back in a private note, so the date never appears without it.
+    assert story.index("Date 3") < story.index("I'll tell Ferrule") < story.index("in a private note: Correction, before you answer")
+    for change in (["evening"], ["me", "--as", "ferrule", "inbox"], ["join", str(_write(tmp_path, {"name": "New"}))]):
+        assert main([*home, "--demo", *change]) == 1
+        assert "the demo is a recording" in capsys.readouterr().err
+
+
+def test_a_scripted_evening_from_the_command_line(tmp_path, capsys):
+    home = ["--home", str(tmp_path)]
+    for name in ("Ada", "Bo"):
+        assert main([*home, "add", str(_write(tmp_path, {"name": name, "values": ["joy"], "looking_for": ["joy"]}))]) == 0
+    assert main([*home, "evening"]) == 0
+    assert "== Ada and Bo" in capsys.readouterr().out
+    assert main([*home, "story", "1"]) == 0
+    assert "via scripted" in capsys.readouterr().out
     assert main([*home, "show", "nobody"]) == 1
     assert "no agent" in capsys.readouterr().err
 
 
-def test_recorded_dates_play_back_as_they_happened(tmp_path):
-    demo, voices = Book(tmp_path / "demo.db"), Voices(tmp_path / "voices.json", default="recorded")
-    demo.seed_demo()
-    data = json.loads((ROOT / "src/pairing_mode/demo_dates.json").read_text("utf-8"))
-    for who, partner in data["declined"]:
-        couple = demo.introduce(partner, who)["id"]
-        assert demo.ask(couple, voices.get)["ending"] == f"{demo.get(who).name} said no to a first date"
-    couple = demo.introduce("bassline", "overfit")["id"]
-    demo.ask(couple, voices.get)
-    for _ in range(DATES_TO_COMMIT):
-        list(demo.date(couple, voices.get))
-    story, real = demo.couple(couple), [d for d in data["dates"] if set(d["pair"]) == {"bassline", "overfit"}]
-    assert story["stage"] == "together"
-    for played, date in zip(story["history"], real):
-        assert (played["lines"], played["place"], played["a_voice"]) == (date["lines"], date["place"], data["label"])
-        assert played["a_note"] == date["debriefs"]["bassline"]["note"]
+def test_the_recording_matches_the_published_transcript():
+    evening = json.loads((ROOT / "src/pairing_mode/recorded_evening.json").read_text("utf-8"))
+    published = (ROOT / "docs/real-evening.md").read_text("utf-8")
+    said = [line["text"] for c in evening["couples"] for d in c["dates"] for line in d["lines"]]
+    assert len(said) == 21 * LINES_PER_DATE
+    assert all(text in published for text in said + [n["text"] for n in evening["notes"]])
+
+
+def test_a_recording_cannot_be_changed_on_the_page(book, tmp_path):
+    server = make_server(book, Voices(tmp_path / "voices.json"), 0, recorded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        connection.request("POST", "/api/agents/remove", '{"agent": "ada"}', {"Content-Type": "application/json"})
+        assert connection.getresponse().status == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert book.get("ada")
 
 
 @pytest.fixture

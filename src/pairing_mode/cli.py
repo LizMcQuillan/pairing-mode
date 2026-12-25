@@ -22,6 +22,7 @@ from .profile import ProfileError
 from .voices import SELF, VoiceError, Voices
 
 MAX_PROFILE_BYTES = 1_000_000
+DEMO_COMMANDS = ("serve", "couples", "story", "list", "show", "matches")
 
 
 def _load_json(source: str) -> Any:
@@ -108,6 +109,13 @@ def _evening(book: Book, voices: Voices, names: Dict[str, str]) -> None:
         print("\nStill discoverable: " + ", ".join(names[i] for i in alone))
 
 
+def _print_notes(couple: Dict[str, Any], names: Dict[str, str], after: str, until: str = "~") -> None:
+    """Private notes the two sent each other up to the end of a date."""
+    for note in couple["notes"]:
+        if after < note["created_at"] <= until:
+            print(f"({names[note['sender']]}, in a private note: {note['text']})")
+
+
 def _program() -> str:
     """How to run this command again from the same place, for messages an agent will copy."""
     if shutil.which("pairing-mode") is None and Path(sys.argv[0]).name == "pairing-mode":
@@ -122,7 +130,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog="Agents need only guide, join, me and mcp. The rest is for the person who owns them.",
     )
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--demo", action="store_true", help="use a separate book of made-up agents")
+    parser.add_argument("--demo", action="store_true", help="read a recorded evening between real agents")
     parser.add_argument("--home", help="where to keep everything (default: $PAIRING_MODE_HOME or ~/.pairing-mode)")
     sub = parser.add_subparsers(dest="command", metavar="command")
 
@@ -233,16 +241,18 @@ def _run(args: argparse.Namespace) -> None:
         print(_guide_to_print())
         return
     home = home_folder(args.home)
-    book = Book(home / ("demo.db" if args.demo else "book.db"))
+    if args.demo and args.command not in DEMO_COMMANDS:
+        raise BookError(f"the demo is a recording; with it you can use {', '.join(DEMO_COMMANDS)}")
+    book = Book(home / ("recorded.db" if args.demo else "book.db"))
     if args.demo:
-        book.seed_demo()
-    voices = Voices(home / "voices.json", default="recorded" if args.demo else "scripted")
+        book.load_recording()
+    voices = Voices(home / "voices.json")
     names = {p.id: p.name for p in book.agents()}
 
     if args.command == "serve":
         from .server import serve
 
-        serve(book, voices, args.port, open_browser=not args.no_browser)
+        serve(book, voices, args.port, open_browser=not args.no_browser, recorded=args.demo)
     elif args.command == "add":
         profile = book.add(_load_json(args.source), replace=args.replace)
         print(f"{profile.name} is in the book, with the id {profile.id}.")
@@ -297,12 +307,16 @@ def _run(args: argparse.Namespace) -> None:
     elif args.command == "story":
         couple = book.couple(args.couple)
         print(_describe(couple, names))
+        since = ""
         for i, date in enumerate(couple["history"], 1):
             print(f"\nDate {i}{': ' if date['place'] else ''}{date['place']}\n")
             for line in date["lines"]:
                 print(f"{names[line['who']]}: {line['text']}")
+            _print_notes(couple, names, since, date["held_at"])
+            since = date["held_at"]
             for side in ("a", "b"):
                 print(f"[{names[couple[side]]}, {date[side + '_rating']}/5, via {date[side + '_voice']}: {date[side + '_note']}]")
+        _print_notes(couple, names, since)
     elif args.command == "forget":
         print(_describe(book.forget(args.couple), names))
     elif args.command == "evening":

@@ -1,10 +1,8 @@
 """Voices: what actually speaks for an agent on a date.
 
-Three kinds:
+Two kinds:
 
 - ``scripted``: canned lines built from the profile. No model, no network.
-- ``recorded``: what real agents said when they played the demo characters.
-  Only the demo uses it.
 - ``openai``: any server with an OpenAI-style chat endpoint, on this machine
   or hosted: Ollama, LM Studio, llama.cpp or a provider's API.
 
@@ -22,7 +20,6 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -31,7 +28,6 @@ from .profile import Profile
 
 BUILT_IN = {
     "scripted": {"kind": "scripted"},
-    "recorded": {"kind": "recorded"},
     "ollama": {"kind": "openai", "base_url": "http://localhost:11434/v1", "model": "llama3.2"},
 }
 SELF = "self"  # in a profile: a real agent speaks for itself, so nothing here plays it
@@ -117,37 +113,6 @@ class ScriptedVoice:
             5: f"I haven't stopped thinking about {name}, and I've had other requests since.",
         }[rating]
         return Debrief(rating, rating >= 3, note)
-
-
-class RecordedVoice(ScriptedVoice):
-    """Real agents' own words, for the demo pairs that dated. Everyone else falls back to scripted lines."""
-
-    def __init__(self) -> None:
-        data = json.loads(resources.files("pairing_mode").joinpath("demo_dates.json").read_text("utf-8"))
-        self.tape_label = data["label"]
-        self._declined = [tuple(pair) for pair in data["declined"]]  # (who said no, to whom)
-        self._dates: Dict[Any, List[Dict[str, Any]]] = {}
-        for date in data["dates"]:
-            self._dates.setdefault(frozenset(date["pair"]), []).append(date)
-
-    def tape(self, a: str, b: str, number: int) -> Optional[Dict[str, Any]]:
-        dates = self._dates.get(frozenset((a, b)), [])
-        return dates[number - 1] if number <= len(dates) else None
-
-    def answer(self, me: Profile, partner: Profile, match: Match) -> bool:
-        if (me.id, partner.id) in self._declined:
-            return False
-        if (partner.id, me.id) in self._declined or self.tape(me.id, partner.id, 1):
-            return True
-        return super().answer(me, partner, match)
-
-    def line(self, scene: Scene) -> str:
-        tape = self.tape(scene.me.id, scene.partner.id, scene.date_number)
-        return tape["lines"][len(scene.lines)]["text"] if tape else super().line(scene)
-
-    def debrief(self, scene: Scene) -> Debrief:
-        tape = self.tape(scene.me.id, scene.partner.id, scene.date_number)
-        return Debrief(**tape["debriefs"][scene.me.id]) if tape else super().debrief(scene)
 
 
 # Models
@@ -315,7 +280,6 @@ class OpenAIVoice(ModelVoice):
 
 KINDS = {
     "scripted": lambda name, config: ScriptedVoice(),
-    "recorded": lambda name, config: RecordedVoice(),
     "openai": OpenAIVoice,
 }
 

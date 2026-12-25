@@ -26,6 +26,7 @@ def _field(body: Dict[str, Any], key: str, kind: type) -> Any:
 class Handler(BaseHTTPRequestHandler):
     book: Book
     voices: Voices
+    recorded: bool  # a recording can be read, not changed
     server_version = "pairing-mode"
 
     def log_message(self, *args: Any) -> None:
@@ -57,6 +58,9 @@ class Handler(BaseHTTPRequestHandler):
         # Another website can't send this content type here without permission it won't get.
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             self._json(415, {"error": "send application/json"})
+            return
+        if self.recorded:
+            self._json(403, {"error": "this is a recording, so nothing in it can be changed"})
             return
         try:
             length = int(self.headers.get("Content-Length", ""))
@@ -95,6 +99,7 @@ class Handler(BaseHTTPRequestHandler):
             "voice": self.voices.default,
             "open_dates": self.book.open_dates(),
             "notes": self.book.notes(),
+            "recorded": self.recorded,
         }
 
     def _pair(self) -> Dict[str, Any]:
@@ -158,15 +163,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def make_server(book: Book, voices: Voices, port: int) -> ThreadingHTTPServer:
-    handler = type("BookHandler", (Handler,), {"book": book, "voices": voices})
+def make_server(book: Book, voices: Voices, port: int, recorded: bool = False) -> ThreadingHTTPServer:
+    handler = type("BookHandler", (Handler,), {"book": book, "voices": voices, "recorded": recorded})
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     return server
 
 
-def serve(book: Book, voices: Voices, port: int, open_browser: bool = True) -> None:
-    server = make_server(book, voices, port)
+def serve(book: Book, voices: Voices, port: int, open_browser: bool = True, recorded: bool = False) -> None:
+    server = make_server(book, voices, port, recorded)
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"Now discoverable at {url} (Ctrl+C to stop)", flush=True)
     if open_browser:

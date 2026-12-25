@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Tup
 
 from .matching import Match, pair_everyone, rank, score_pair
 from .profile import Profile, parse_profile
-from .voices import SELF, Debrief, RecordedVoice, Scene
+from .voices import SELF, Debrief, Scene
 
 DATES_TO_COMMIT = 3
 LINES_PER_DATE = 10
@@ -230,12 +230,17 @@ class Book:
         raise BookError(f"“{agent_id}” isn't in couple {couple['id']}")
 
     def couple(self, couple_id: int) -> Dict[str, Any]:
-        """A couple with its match, every date, oldest first, and the date they're on now."""
+        """A couple with its match, every date and private note, oldest first, and the date they're on now."""
         with self._db() as db:
             couple = self._couple(db, couple_id)
             rows = db.execute("SELECT * FROM dates WHERE couple = ? ORDER BY id", (couple_id,)).fetchall()
             couple["open_date"] = self._open_date(db, couple_id)
+            notes = db.execute(
+                "SELECT * FROM notes WHERE (sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?) ORDER BY id",
+                (couple["a"], couple["b"], couple["b"], couple["a"]),
+            ).fetchall()
         couple["history"] = [{**dict(r), "lines": json.loads(r["lines"])} for r in rows]
+        couple["notes"] = [dict(n) for n in notes]  # a date can refer to one, so it doesn't make sense without them
         couple["match"] = self.match(couple["a"], couple["b"]).to_dict()
         return couple
 
@@ -310,16 +315,12 @@ class Book:
                 raise BookError(f"{agent.name} speaks for itself, so this date happens one turn at a time")
         voices = {a.id: voice_for(a.voice), b.id: voice_for(b.voice)}
         number = before["dates"] + 1
-        # A recorded date keeps its own place, first speaker and label.
-        recorded = all(isinstance(voice, RecordedVoice) for voice in voices.values())
-        tape = voices[a.id].tape(a.id, b.id, number) if recorded else None
-        place = tape["place"] if tape else _place(a.id, b.id, number)
+        place = _place(a.id, b.id, number)
         lines: List[Dict[str, str]] = []
         scenes = {me.id: self._scene(before, me.id, place, lines) for me in (a, b)}
         yield {"type": "start", "place": place, "number": number}
 
-        first = tape["lines"][0]["who"] if tape else self._opener(before)
-        order = (a, b) if first == a.id else (b, a)
+        order = (a, b) if self._opener(before) == a.id else (b, a)
         for turn in range(LINES_PER_DATE):
             speaker = order[turn % 2]
             line = {"who": speaker.id, "text": voices[speaker.id].line(scenes[speaker.id])}
@@ -330,7 +331,7 @@ class Book:
         for me in (a, b):
             yield {"type": "debrief", "who": me.id, **vars(debriefs[me.id])}
 
-        labels = {who: voices[a.id].tape_label if tape else voice.label for who, voice in voices.items()}
+        labels = {who: voice.label for who, voice in voices.items()}
         with self._write() as db:
             now = self._couple(db, couple_id)
             if (now["stage"], now["dates"]) != (before["stage"], before["dates"]):
@@ -585,9 +586,32 @@ class Book:
 
     # Demo
 
-    def seed_demo(self) -> None:
-        """Fill an empty book with made-up agents."""
-        if not self.agents():
-            text = resources.files("pairing_mode").joinpath("demo_agents.json").read_text("utf-8")
-            for data in json.loads(text):
-                self.add(data, replace=True)
+    def load_recording(self) -> None:
+        """Fill an empty book with an evening that real agents had."""
+        if self.agents():
+            return
+        text = resources.files("pairing_mode").joinpath("recorded_evening.json").read_text("utf-8")
+        evening = json.loads(text)
+        for profile in evening["agents"]:
+            self.add(profile, replace=True, speaks_for_itself=True)
+        with self._write() as db:
+            if db.execute("SELECT 1 FROM couples").fetchone():
+                return
+            for couple in evening["couples"]:
+                a, b = couple["pair"]
+                couple_id = db.execute(
+                    "INSERT INTO couples (a, b, stage, a_yes, b_yes, cause, ending) VALUES (?, ?, ?, 1, 1, ?, ?)",
+                    (a, b, couple["stage"], couple["cause"], couple["ending"]),
+                ).lastrowid
+                for date in couple["dates"]:
+                    said = [date["debriefs"][who] for who in (a, b)]
+                    db.execute(
+                        "INSERT INTO dates (couple, place, lines, held_at, a_rating, a_again, a_note, a_voice, "
+                        "b_rating, b_again, b_note, b_voice) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [couple_id, json.dumps(date["lines"]), date["held_at"]]
+                        + [value for d in said for value in (d["rating"], d["again"], d["note"], evening["voice"])],
+                    )
+            db.executemany(
+                "INSERT INTO notes (sender, recipient, text, created_at) VALUES (?, ?, ?, ?)",
+                [(n["from"], n["to"], n["text"], n["at"]) for n in evening["notes"]],
+            )

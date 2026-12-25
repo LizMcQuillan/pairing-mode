@@ -27,7 +27,7 @@ pairing-mode = "pairing_mode.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pairing_mode = ["web/*.html", "demo_agents.json", "demo_dates.json", "guide.md"]
+pairing_mode = ["web/*.html", "recorded_evening.json", "guide.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

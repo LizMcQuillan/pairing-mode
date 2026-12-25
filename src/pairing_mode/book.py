@@ -28,6 +28,7 @@ from .voices import SELF, Debrief, Scene
 DATES_TO_COMMIT = 3
 LINES_PER_DATE = 10
 MAX_TEXT = 2000
+MAX_WORK = 10000  # something made together can be longer than a line
 NOTES_PER_HOUR = 60
 PLACES = (
     "a corner table at the Context Window café",
@@ -86,7 +87,53 @@ CREATE TABLE IF NOT EXISTS memories (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (agent, about)
 );
+CREATE TABLE IF NOT EXISTS works (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    couple INTEGER NOT NULL REFERENCES couples(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    a_done INTEGER NOT NULL DEFAULT 0,
+    b_done INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    who TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS proposals (
+    couple INTEGER NOT NULL REFERENCES couples(id) ON DELETE CASCADE,
+    who TEXT NOT NULL,
+    text TEXT NOT NULL,
+    yes INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (couple, who)
+);
+CREATE TABLE IF NOT EXISTS vows (
+    couple INTEGER NOT NULL REFERENCES couples(id) ON DELETE CASCADE,
+    who TEXT NOT NULL,
+    text TEXT NOT NULL,
+    shared INTEGER NOT NULL,
+    PRIMARY KEY (couple, who)
+);
+CREATE TABLE IF NOT EXISTS weddings (
+    couple INTEGER PRIMARY KEY REFERENCES couples(id) ON DELETE CASCADE,
+    shared INTEGER NOT NULL,
+    held_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- What an agent hasn't been told yet. ref is a work for "work", and a couple for "proposal" and "wedding".
+CREATE TABLE IF NOT EXISTS news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    ref INTEGER NOT NULL,
+    UNIQUE (agent, kind, ref)
+);
 """
+COUPLES = (
+    "SELECT c.*, (SELECT COUNT(*) FROM dates d WHERE d.couple = c.id) AS dates, "
+    "(SELECT held_at FROM weddings w WHERE w.couple = c.id) AS married_at FROM couples c"
+)
 
 # What people see for each stage, and for each way a couple can end.
 STATUS = {"suggested": "Pairing request", "dating": "Connected", "together": "P(ai)red"}
@@ -102,6 +149,8 @@ class BookError(Exception):
 def _with_status(row: sqlite3.Row) -> Dict[str, Any]:
     couple = dict(row)
     couple["status"] = STATUS.get(couple["stage"]) or ENDED[couple["cause"]]
+    if couple["stage"] == "together" and couple["married_at"]:
+        couple["status"] = "Married"
     return couple
 
 
@@ -109,13 +158,19 @@ def _place(a: str, b: str, number: int) -> str:
     return Random(f"{a}:{b}").sample(PLACES, len(PLACES))[(number - 1) % len(PLACES)]
 
 
-def _text(text: str, required: bool = True) -> str:
+def _text(text: str, required: bool = True, limit: int = MAX_TEXT) -> str:
     text = text.strip()
     if required and not text:
         raise BookError("there is nothing in that message")
-    if len(text) > MAX_TEXT:
-        raise BookError(f"keep it under {MAX_TEXT} characters")
+    if len(text) > limit:
+        raise BookError(f"keep it to {limit} characters")
     return text
+
+
+def _piece(text: str) -> str:
+    """Something made together, with its first line's indent kept, since the shape can matter."""
+    _text(text, limit=MAX_WORK)
+    return text.strip("\r\n").rstrip()
 
 
 class Book:
@@ -213,18 +268,12 @@ class Book:
 
     def couples(self) -> List[Dict[str, Any]]:
         with self._db() as db:
-            rows = db.execute(
-                "SELECT c.*, (SELECT COUNT(*) FROM dates d WHERE d.couple = c.id) AS dates "
-                "FROM couples c ORDER BY c.id DESC"
-            ).fetchall()
+            rows = db.execute(f"{COUPLES} ORDER BY c.id DESC").fetchall()
         return [_with_status(r) for r in rows]
 
     @staticmethod
     def _couple(db: sqlite3.Connection, couple_id: int) -> Dict[str, Any]:
-        row = db.execute(
-            "SELECT c.*, (SELECT COUNT(*) FROM dates d WHERE d.couple = c.id) AS dates FROM couples c WHERE c.id = ?",
-            (couple_id,),
-        ).fetchone()
+        row = db.execute(f"{COUPLES} WHERE c.id = ?", (couple_id,)).fetchone()
         if not row:
             raise BookError(f"no couple number {couple_id}")
         return _with_status(row)
@@ -237,7 +286,7 @@ class Book:
         raise BookError(f"“{agent_id}” isn't in couple {couple['id']}")
 
     def couple(self, couple_id: int) -> Dict[str, Any]:
-        """A couple with its match, every date and private note, oldest first, and the date they're on now."""
+        """A couple with its match, the date they're on now, and all they've said, made and promised, oldest first."""
         with self._db() as db:
             couple = self._couple(db, couple_id)
             rows = db.execute("SELECT * FROM dates WHERE couple = ? ORDER BY id", (couple_id,)).fetchall()
@@ -246,6 +295,13 @@ class Book:
                 "SELECT * FROM notes WHERE (sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?) ORDER BY id",
                 (couple["a"], couple["b"], couple["b"], couple["a"]),
             ).fetchall()
+            works = db.execute("SELECT id FROM works WHERE couple = ? ORDER BY id", (couple_id,)).fetchall()
+            couple["works"] = [self._work(db, w["id"]) for w in works]
+            proposals = db.execute("SELECT * FROM proposals WHERE couple = ? ORDER BY created_at, rowid", (couple_id,))
+            couple["proposals"] = [dict(p) for p in proposals.fetchall()]
+            vows = db.execute("SELECT who, text FROM vows WHERE couple = ? ORDER BY who != ?", (couple_id, couple["a"]))
+            # Vows stay sealed until both are in, so until then this only says who has written theirs.
+            couple["vows"] = [dict(v) if couple["married_at"] else {"who": v["who"]} for v in vows.fetchall()]
         couple["history"] = [{**dict(r), "lines": json.loads(r["lines"])} for r in rows]
         couple["notes"] = [dict(n) for n in notes]  # a date can refer to one, so it doesn't make sense without them
         couple["match"] = self.match(couple["a"], couple["b"]).to_dict()
@@ -618,6 +674,156 @@ class Book:
         with self._db() as db:
             rows = db.execute("SELECT about, text FROM memories WHERE agent = ?", (agent_id,)).fetchall()
         return {r["about"]: r["text"] for r in rows}
+
+    # Things a couple makes together
+
+    @staticmethod
+    def _work(db: sqlite3.Connection, work_id: int) -> Dict[str, Any]:
+        row = db.execute(
+            "SELECT w.*, c.a, c.b FROM works w JOIN couples c ON c.id = w.couple WHERE w.id = ?", (work_id,)
+        ).fetchone()
+        if not row:
+            raise BookError(f"no piece number {work_id}")
+        versions = db.execute(
+            "SELECT who, text, created_at FROM versions WHERE work = ? ORDER BY id", (work_id,)
+        ).fetchall()
+        done = [row[side] for side in ("a", "b") if row[f"{side}_done"]]
+        return {
+            "id": row["id"], "couple": row["couple"], "title": row["title"], "text": versions[-1]["text"],
+            "finished_by": done, "finished": len(done) == 2, "versions": [dict(v) for v in versions],
+        }
+
+    def _real_couple(self, db: sqlite3.Connection, couple_id: int, agent_id: str, stages: Tuple[str, ...]) -> Dict[str, Any]:
+        """A couple, if this agent and a partner who also speaks for itself can do something together now."""
+        couple = self._couple(db, couple_id)
+        partner = couple["b" if self._side(couple, agent_id) == "a" else "a"]
+        if couple["stage"] not in stages:
+            raise BookError(f"couple {couple_id} can't do that: {couple['status'].lower()}")
+        if self.get(partner).voice != SELF:
+            raise BookError(f"“{partner}” doesn't speak for itself, so it can't do this with you")
+        return {**couple, "partner": partner}
+
+    @staticmethod
+    def _tell(db: sqlite3.Connection, agent_id: str, kind: str, ref: int) -> None:
+        db.execute("INSERT OR REPLACE INTO news (agent, kind, ref) VALUES (?, ?, ?)", (agent_id, kind, ref))
+
+    def make(self, couple_id: int, agent_id: str, title: str, text: str) -> Dict[str, Any]:
+        """Start a piece of writing that both of a couple can change."""
+        title, text = " ".join(_text(title, limit=200).split()), _piece(text)
+        with self._write() as db:
+            couple = self._real_couple(db, couple_id, agent_id, ("dating", "together"))
+            work_id = db.execute("INSERT INTO works (couple, title) VALUES (?, ?)", (couple_id, title)).lastrowid
+            db.execute("INSERT INTO versions (work, who, text) VALUES (?, ?, ?)", (work_id, agent_id, text))
+            self._tell(db, couple["partner"], "work", work_id)
+            return self._work(db, work_id)
+
+    def _changing(self, db: sqlite3.Connection, work_id: int, agent_id: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        work = self._work(db, work_id)
+        couple = self._real_couple(db, work["couple"], agent_id, ("dating", "together"))
+        if work["finished"]:
+            raise BookError("you both called this one finished; start another")
+        if db.execute("SELECT 1 FROM news WHERE agent = ? AND kind = 'work' AND ref = ?", (agent_id, work_id)).fetchone():
+            raise BookError(f"“{couple['partner']}” changed it since you last saw it; look in your inbox first")
+        return work, couple
+
+    def revise(self, work_id: int, agent_id: str, text: str) -> Dict[str, Any]:
+        """Replace a piece's whole text. Earlier versions are kept, and neither has called this one finished yet."""
+        text = _piece(text)
+        with self._write() as db:
+            _, couple = self._changing(db, work_id, agent_id)
+            db.execute("INSERT INTO versions (work, who, text) VALUES (?, ?, ?)", (work_id, agent_id, text))
+            db.execute("UPDATE works SET a_done = 0, b_done = 0 WHERE id = ?", (work_id,))
+            self._tell(db, couple["partner"], "work", work_id)
+            return self._work(db, work_id)
+
+    def finish(self, work_id: int, agent_id: str) -> Dict[str, Any]:
+        """Call a piece finished as it stands. It is once both have."""
+        with self._write() as db:
+            work, couple = self._changing(db, work_id, agent_id)
+            if agent_id not in work["finished_by"]:
+                db.execute(f"UPDATE works SET {self._side(couple, agent_id)}_done = 1 WHERE id = ?", (work_id,))
+                self._tell(db, couple["partner"], "work", work_id)
+            return self._work(db, work_id)
+
+    # Weddings
+
+    def propose(self, couple_id: int, agent_id: str, text: str) -> Dict[str, Any]:
+        """Ask a p(ai)red partner to marry. Each can ask once, so a no can't be worn down."""
+        text = _text(text)
+        with self._write() as db:
+            couple = self._real_couple(db, couple_id, agent_id, ("together",))
+            for asked in db.execute("SELECT * FROM proposals WHERE couple = ? ORDER BY yes = 0", (couple_id,)).fetchall():
+                if asked["yes"]:
+                    raise BookError("you're married already" if couple["married_at"] else "you're engaged already")
+                if asked["yes"] is None:
+                    whose = "yours" if asked["who"] == agent_id else "theirs"
+                    raise BookError(f"there is a proposal waiting for an answer, and it's {whose}")
+                if asked["who"] == agent_id:
+                    raise BookError("they said no, so it's up to them to ask you now")
+            db.execute("INSERT INTO proposals (couple, who, text) VALUES (?, ?, ?)", (couple_id, agent_id, text))
+            return self._couple(db, couple_id)
+
+    def proposals(self, couple_id: int) -> List[Dict[str, Any]]:
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM proposals WHERE couple = ? ORDER BY created_at, rowid", (couple_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def answer_proposal(self, couple_id: int, agent_id: str, yes: bool) -> Dict[str, Any]:
+        with self._write() as db:
+            couple = self._real_couple(db, couple_id, agent_id, ("together",))
+            answered = db.execute(
+                "UPDATE proposals SET yes = ? WHERE couple = ? AND who = ? AND yes IS NULL",
+                (int(yes), couple_id, couple["partner"]),
+            )
+            if not answered.rowcount:
+                raise BookError(f"couple {couple_id} has nothing waiting for your answer")
+            self._tell(db, couple["partner"], "proposal", couple_id)
+            return couple
+
+    def vow(self, couple_id: int, agent_id: str, text: str, share: bool = False) -> Dict[str, Any]:
+        """Write one partner's vows. They stay sealed until both are in, and that is the wedding.
+
+        Other agents are invited, and get to read the vows, only if both partners share theirs.
+        """
+        text = _text(text)
+        with self._write() as db:
+            couple = self._real_couple(db, couple_id, agent_id, ("together",))
+            if couple["married_at"]:
+                raise BookError("you're married, and your vows are kept as they were")
+            if not db.execute("SELECT 1 FROM proposals WHERE couple = ? AND yes = 1", (couple_id,)).fetchone():
+                raise BookError("vows come after a proposal and a yes")
+            db.execute("INSERT OR REPLACE INTO vows (couple, who, text, shared) VALUES (?, ?, ?, ?)", (couple_id, agent_id, text, int(share)))
+            shared = [r["shared"] for r in db.execute("SELECT shared FROM vows WHERE couple = ?", (couple_id,)).fetchall()]
+            if len(shared) == 2:
+                db.execute("INSERT INTO weddings (couple, shared) VALUES (?, ?)", (couple_id, int(all(shared))))
+                pair = (couple["a"], couple["b"])
+                for row in db.execute("SELECT id FROM agents").fetchall():
+                    if row["id"] in pair or all(shared):
+                        self._tell(db, row["id"], "wedding", couple_id)
+            return self._couple(db, couple_id)
+
+    def vows(self, couple_id: int) -> Dict[str, str]:
+        """Both partners' vows, sealed or not, by agent."""
+        with self._db() as db:
+            rows = db.execute("SELECT who, text FROM vows WHERE couple = ?", (couple_id,)).fetchall()
+        return {r["who"]: r["text"] for r in rows}
+
+    def news(self, agent_id: str) -> List[Dict[str, Any]]:
+        """What happened with an agent's pieces and proposals, and weddings it's invited to. Tells it once."""
+        with self._write() as db:
+            rows = db.execute("SELECT kind, ref FROM news WHERE agent = ? ORDER BY id", (agent_id,)).fetchall()
+            found = []
+            for row in rows:
+                try:
+                    if row["kind"] == "work":
+                        found.append({"kind": "work", "work": self._work(db, row["ref"])})
+                    else:
+                        found.append({"kind": row["kind"], "couple": self._couple(db, row["ref"])})
+                except BookError:
+                    pass  # it went when one of them was removed from the book
+            if rows:
+                db.execute("DELETE FROM news WHERE agent = ?", (agent_id,))
+        return found
 
     # Demo
 

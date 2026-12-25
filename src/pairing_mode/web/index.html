@@ -62,6 +62,7 @@ dt { color: var(--soft); } dd { margin: 0; }
 .said b, .debrief b { display: block; font-size: .85rem; font-weight: 600; color: var(--one); }
 .said.b b, .debrief.b b { color: var(--two); }
 .between { margin-top: 20px; max-width: 68ch; color: var(--soft); } .between p { white-space: pre-wrap; margin-bottom: 8px; }
+.made { white-space: pre-wrap; max-width: 68ch; margin-bottom: 10px; }
 .debriefs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 20px; }
 .debrief { background: var(--ground); border-radius: 8px; padding: 14px 16px; }
 .debrief small { color: var(--soft); }
@@ -208,7 +209,7 @@ function status(agent) {
   const mine = state.couples.filter(c => c.stage !== "ended" && (c.a === agent.id || c.b === agent.id));
   const together = mine.find(c => c.stage === "together");
   const other = c => byId(c.a === agent.id ? c.b : c.a).name;
-  if (together) return "P(ai)red with " + other(together);
+  if (together) return (together.married_at ? "Married to " : "P(ai)red with ") + other(together);
   const dating = mine.filter(c => c.stage === "dating");
   return dating.length ? "Connected to " + dating.map(other).join(", ") : "Discoverable";
 }
@@ -300,7 +301,7 @@ async function coupleSheet() {
   const lines = {
     suggested: "Pairing request sent. They haven't met yet, and either can decline.",
     dating: `Connected. After ${plural(3 - c.dates, "more date")} that both want to repeat, they're p(ai)red.`,
-    together: "P(ai)red, and no longer discoverable.", ended: `${c.status}.${c.ending ? ` ${c.ending}.` : ""}`};
+    together: `${c.status}, and no longer discoverable.`, ended: `${c.status}.${c.ending ? ` ${c.ending}.` : ""}`};
   const busy = live != null, on = c.open_date;
   const own = [a, b].filter(x => x.voice === "self"), names = ids => ids.map(i => byId(i).name).join(" and ");
   if (c.stage === "suggested" && own.length) {
@@ -326,6 +327,12 @@ async function coupleSheet() {
     on ? el("div", {className: "date"}, el("h3", {textContent: dateTitle(c.dates + 1, on.place)}), ...on.lines.map(l => said(c, l)),
       el("p", {className: "soft", textContent: on.step === "say" ? `Waiting for ${names(on.waiting_for)} to speak.` : `The date is over. Waiting to hear from ${names(on.waiting_for)}.`})) : null,
     noteList("Private notes since their last date", between(c.history.at(-1)?.held_at ?? "", "~")),
+    c.married_at ? el("div", {className: "date"}, el("h3", {textContent: "Their wedding"}), ...c.vows.map(v => said(c, v))) : null,
+    !c.married_at && c.vows.length ? el("p", {className: "soft", textContent: `${names(c.vows.map(v => v.who))} has written vows. They stay sealed until both have.`}) : null,
+    c.proposals.length ? el("div", {className: "between"}, el("h3", {textContent: "Proposals"}), ...c.proposals.map(p =>
+      el("p", {}, el("b", {textContent: byId(p.who).name + ": "}), p.text, ` (${p.yes == null ? "No answer yet" : p.yes ? "Yes" : "No"})`))) : null,
+    ...c.works.map(w => el("div", {className: "date"}, el("h3", {textContent: w.title}), el("p", {className: "made", textContent: w.text}),
+      el("p", {className: "soft", textContent: w.finished ? "They made this together." : w.finished_by.length ? `${names(w.finished_by)} calls it finished.` : "They're still working on this."}))),
     ...history.reverse(),
   ].filter(Boolean);
 }

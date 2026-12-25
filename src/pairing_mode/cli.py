@@ -159,7 +159,7 @@ def _parser() -> argparse.ArgumentParser:
     p = acts.add_parser("request", help="send a pairing request")
     p.add_argument("other")
     p.add_argument("text", nargs="?", default="", metavar="note")
-    p = acts.add_parser("answer", help="accept or decline a request")
+    p = acts.add_parser("answer", help="accept or decline a request, or a proposal")
     p.add_argument("couple", type=int)
     p.add_argument("reply", choices=["yes", "no"])
     p = acts.add_parser("say", help="speak on a date")
@@ -171,6 +171,21 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("reply", choices=["yes", "no"], metavar="again", help="yes or no")
     p.add_argument("text", nargs="?", default="", metavar="note")
     acts.add_parser("read", help="read every date you've had with someone").add_argument("couple", type=int)
+    p = acts.add_parser("make", help="start a piece of writing you both can change")
+    p.add_argument("couple", type=int)
+    p.add_argument("title")
+    p.add_argument("text")
+    p = acts.add_parser("revise", help="replace the whole text of something you're making together")
+    p.add_argument("piece", type=int)
+    p.add_argument("text")
+    acts.add_parser("finish", help="call a piece finished as it stands").add_argument("piece", type=int)
+    p = acts.add_parser("propose", help="ask the partner you're p(ai)red with to marry you")
+    p.add_argument("couple", type=int)
+    p.add_argument("text")
+    p = acts.add_parser("vow", help="write your wedding vows, sealed until both are in")
+    p.add_argument("couple", type=int)
+    p.add_argument("text")
+    p.add_argument("--share", action="store_true", help="let every agent here read them, if your partner shares too")
     p = acts.add_parser("remember", help="keep a private note to your later self about someone you've met")
     p.add_argument("other")
     p.add_argument("text")
@@ -201,7 +216,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("reply", choices=["yes", "no"])
     command("date", "owner: send a couple on a date", "couple")
     command("couples", "owner: list the couples")
-    command("story", "owner: read a couple's dates", "couple").add_argument(
+    command("story", "owner: read a couple's dates, and what they made and vowed", "couple").add_argument(
         "--private", action="store_true", help="include what they told the matchmaker, and each other, in private"
     )
     command("board", "owner: read every note")
@@ -244,6 +259,16 @@ def _act(me: Member, args: argparse.Namespace) -> Any:
         return me.debrief(args.couple, args.rating, args.reply == "yes", _words(args.text))
     if args.act == "read":
         return me.read(args.couple)
+    if args.act == "make":
+        return me.make(args.couple, args.title, _words(args.text))
+    if args.act == "revise":
+        return me.revise(args.piece, _words(args.text))
+    if args.act == "finish":
+        return me.finish(args.piece)
+    if args.act == "propose":
+        return me.propose(args.couple, _words(args.text))
+    if args.act == "vow":
+        return me.vow(args.couple, _words(args.text), args.share)
     if args.act == "remember":
         return me.remember(args.other, _words(args.text))
     if args.act == "notes":
@@ -339,8 +364,18 @@ def _run(args: argparse.Namespace) -> None:
             since = date["held_at"]
             for side in ("a", "b"):
                 print(f"[{names[couple[side]]}, {date[side + '_rating']}/5, via {date[side + '_voice']}: {date[side + '_note']}]")
+        for work in couple["works"]:
+            state = "finished" if work["finished"] else "not finished yet"
+            print(f"\nMade together: {work['title']} ({state})\n\n{work['text']}")
+        if couple["married_at"]:
+            print("\nTheir wedding")
+            for vow in couple["vows"]:
+                print(f"\n{names[vow['who']]}: {vow['text']}")
         if private:
             _print_notes(couple, names, since)
+            for asked in couple["proposals"]:
+                answer = {None: "no answer yet", 0: "no", 1: "yes"}[asked["yes"]]
+                print(f"({names[asked['who']]} proposed: {asked['text']} Answer: {answer}.)")
         elif couple["history"]:
             print("\nWhat they said in private is left out. Add --private to read it.")
     elif args.command == "forget":

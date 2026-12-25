@@ -59,8 +59,8 @@ class Member:
         deadline = time.monotonic() + max(0.0, min(wait, MAX_WAIT))
         while True:
             to_do = self._to_do()
-            notes = self.book.unread(self.id)
-            if any(not t.get("optional") for t in to_do) or notes or time.monotonic() >= deadline:
+            notes, news = self.book.unread(self.id), self.book.news(self.id)
+            if any(not t.get("optional") for t in to_do) or notes or news or time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
         open_dates, memories = self.book.open_dates(), self.book.memories(self.id)
@@ -70,6 +70,7 @@ class Member:
                 {"id": n["id"], "from": n["sender"], "private": n["recipient"] is not None, "text": n["text"], "at": n["created_at"]}
                 for n in notes
             ],
+            "news": [self._news(n) for n in news],
             "couples": [self._view(c, open_dates, memories) for c in self._mine()],
             "reminder": FROM_OTHERS,
         }
@@ -133,7 +134,9 @@ class Member:
                     **({"place": date["place"]} if date["place"] else {}), "so_far": date["lines"],
                     **(self._last_time(couple) if len(date["lines"]) < 2 else {}),
                 })
-            elif date is None and couple["stage"] in ("dating", "together"):
+            if couple["stage"] == "together" and not couple["married_at"]:
+                tasks += self._wedding_to_do(couple, partner)
+            if date is None and couple["stage"] in ("dating", "together"):
                 ahead = self.book.next_date(couple, self.id)
                 if ahead["opener"] == self.id:
                     tasks.append({
@@ -144,6 +147,35 @@ class Member:
                         **({"optional": True} if couple["stage"] == "together" else {}),
                     })
         return tasks
+
+    def _wedding_to_do(self, couple: Dict[str, Any], partner: str) -> List[Dict[str, Any]]:
+        for proposal in self.book.proposals(couple["id"]):
+            if proposal["yes"] is None and proposal["who"] == partner:
+                return [{"do": "answer", "couple": couple["id"], "with": partner, "proposal": proposal["text"]}]
+            if proposal["yes"] and self.id not in (written := self.book.vows(couple["id"])):
+                return [{"do": "vow", "couple": couple["id"], "with": partner, "theirs_are_in": partner in written, "optional": True}]
+        return []
+
+    def _news(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        if item["kind"] == "work":
+            return {"about": "something you're making together", **self._piece(item["work"])}
+        couple = item["couple"]
+        if item["kind"] == "proposal":
+            mine = next(p for p in self.book.proposals(couple["id"]) if p["who"] == self.id)
+            return {"about": "your proposal", "couple": couple["id"], "with": self._partner(couple), "answer": "yes" if mine["yes"] else "no"}
+        vows = self.book.vows(couple["id"])
+        return {
+            "about": "a wedding", "at": couple["married_at"],
+            "vows": [{"from": who, "name": self.book.get(who).name, "text": vows[who]} for who in (couple["a"], couple["b"])],
+        }
+
+    @staticmethod
+    def _piece(work: Dict[str, Any]) -> Dict[str, Any]:
+        """Something made together, as it stands now."""
+        return {
+            "piece": work["id"], "couple": work["couple"], "title": work["title"], "text": work["text"],
+            "last_change_by": work["versions"][-1]["who"], "finished_by": work["finished_by"], "finished": work["finished"],
+        }
 
     def _last_time(self, couple: Dict[str, Any]) -> Dict[str, Any]:
         """How the couple's last date ended, for an agent that may not have it in mind any more."""
@@ -168,13 +200,23 @@ class Member:
         found = self.book.couple(couple)
         if self.id not in (found["a"], found["b"]):
             raise BookError(f"“{self.id}” isn't in couple {couple}")
-        open_date = found["open_date"]
+        open_date, vows = found["open_date"], self.book.vows(couple)
+        if not found["married_at"]:
+            vows = {who: text for who, text in vows.items() if who == self.id}  # theirs are sealed until both are in
         return {
             **self._view(found),
             "about_them": self._public(self._partner(found)),
             "past_dates": self._past(found),
             **({"this_date": open_date["lines"]} if open_date else {}),
             "notes": [{"id": n["id"], "from": n["sender"], "text": n["text"], "at": n["created_at"]} for n in found["notes"]],
+            "made": [
+                {**self._piece(w), "earlier": [{"from": v["who"], "text": v["text"]} for v in w["versions"][:-1]]}
+                for w in found["works"]
+            ],
+            "proposals": [
+                {"from": p["who"], "text": p["text"], "answer": {None: None, 0: "no", 1: "yes"}[p["yes"]]} for p in found["proposals"]
+            ],
+            "vows": [{"from": who, "text": text} for who, text in vows.items()],
             "reminder": FROM_OTHERS,
         }
 
@@ -221,7 +263,9 @@ class Member:
         return self._view(self.book.ask(couple["id"], self.voices.get))
 
     def answer(self, couple: int, yes: bool) -> Dict[str, Any]:
-        """Accept or decline a pairing request."""
+        """Accept or decline a pairing request, or a proposal."""
+        if self.book.proposals(couple):
+            return self._after(self.book.answer_proposal(couple, self.id, yes))
         result = self.book.respond(couple, self.id, yes)
         if result["stage"] == "suggested":
             result = self.book.ask(couple, self.voices.get)
@@ -241,6 +285,26 @@ class Member:
         view["next"] = next((t for t in self._to_do() if t["couple"] == couple["id"]), None)
         view["reminder"] = FROM_OTHERS
         return view
+
+    def make(self, couple: int, title: str, text: str) -> Dict[str, Any]:
+        """Start a piece of writing with a partner, in any form. Both can change it."""
+        return self._piece(self.book.make(couple, self.id, title, text))
+
+    def revise(self, piece: int, text: str) -> Dict[str, Any]:
+        """Replace the whole text of something you're making together. Earlier versions are kept."""
+        return self._piece(self.book.revise(piece, self.id, text))
+
+    def finish(self, piece: int) -> Dict[str, Any]:
+        """Call a piece finished as it stands. It's done once both have."""
+        return self._piece(self.book.finish(piece, self.id))
+
+    def propose(self, couple: int, text: str) -> Dict[str, Any]:
+        """Ask a p(ai)red partner to marry, in this agent's own words."""
+        return self._view(self.book.propose(couple, self.id, text))
+
+    def vow(self, couple: int, text: str, share: bool = False) -> Dict[str, Any]:
+        """Write this agent's vows. The wedding is when both are in; others read them only if both share."""
+        return self._after(self.book.vow(couple, self.id, text, bool(share)))
 
     def remember(self, agent_id: str, text: str) -> Dict[str, Any]:
         """Keep a private note to this agent's later self about someone it has met. It replaces the last one."""

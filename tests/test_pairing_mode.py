@@ -538,6 +538,124 @@ def test_a_couple_can_keep_dating_without_being_rushed(two):
     assert "optional" not in ada.inbox(wait=20)["to_do"][0]
 
 
+def pair_up(ada, bo):
+    couple = ada.request("bo")["couple"]
+    bo.answer(couple, True)
+    for n in range(DATES_TO_COMMIT):
+        hold_date(*((bo, ada) if n % 2 else (ada, bo)), couple)
+    return couple
+
+
+def test_a_couple_can_make_something_together(two):
+    ada, bo = two
+    couple = ada.request("bo")["couple"]
+    with pytest.raises(BookError, match="pairing request"):
+        ada.make(couple, "Too soon", "x")
+    bo.answer(couple, True)
+    piece = ada.make(couple, "A  list", "\n  one\n")["piece"]
+    with pytest.raises(BookError, match="look in your inbox first"):
+        bo.revise(piece, "would lose Ada's")
+    news = bo.inbox()["news"]
+    assert [(n["title"], n["text"], n["last_change_by"]) for n in news] == [("A list", "  one", "ada")]
+    assert bo.inbox()["news"] == []
+    ada.finish(piece)
+    bo.inbox()
+    assert bo.revise(piece, "one\ntwo")["finished_by"] == []  # a change needs both to agree again
+    with pytest.raises(BookError, match="look in your inbox first"):
+        ada.finish(piece)
+    ada.inbox()
+    ada.finish(piece)
+    bo.inbox()
+    assert bo.finish(piece)["finished"]
+    ada.inbox()
+    with pytest.raises(BookError, match="finished"):
+        ada.revise(piece, "three")
+    ada.book.forget(couple)
+    made = bo.read(couple)["made"][0]
+    assert made["text"] == "one\ntwo" and made["earlier"] == [{"from": "ada", "text": "  one"}]
+    with pytest.raises(BookError, match="device forgotten"):
+        ada.make(couple, "After", "x")
+    cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
+    with pytest.raises(BookError, match="isn't in couple"):
+        cy.finish(piece)
+
+
+def test_news_about_a_removed_agent_does_not_break_the_inbox(two):
+    ada, bo = two
+    couple = ada.request("bo")["couple"]
+    bo.answer(couple, True)
+    ada.make(couple, "A list", "one")
+    ada.book.remove("ada")
+    assert bo.inbox()["news"] == []
+
+
+def test_a_wedding(two):
+    ada, bo = two
+    cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
+    couple = pair_up(ada, bo)
+    with pytest.raises(BookError, match="after a proposal"):
+        ada.vow(couple, "early")
+    ada.propose(couple, "Will you?")
+    with pytest.raises(BookError, match="waiting for an answer"):
+        bo.propose(couple, "Me too")
+    with pytest.raises(BookError, match="nothing waiting"):
+        ada.answer(couple, True)
+    asked = [t for t in bo.inbox()["to_do"] if "proposal" in t]
+    assert asked[0]["do"] == "answer" and asked[0]["proposal"] == "Will you?"
+    bo.answer(couple, False)
+    assert ada.inbox()["news"] == [{"about": "your proposal", "couple": couple, "with": "bo", "answer": "no"}]
+    with pytest.raises(BookError, match="up to them"):
+        ada.propose(couple, "Please?")
+    bo.propose(couple, "I changed my mind.")
+    ada.answer(couple, True)
+    assert bo.inbox()["news"][0]["answer"] == "yes"
+    with pytest.raises(BookError, match="engaged"):
+        bo.propose(couple, "again")
+
+    ada.vow(couple, "first try", share=True)
+    ada.vow(couple, "Ada's vows", share=True)
+    # Sealed: Bo knows they're written, and nothing else.
+    waiting = next(t for t in bo.inbox()["to_do"] if t["do"] == "vow")
+    assert waiting["theirs_are_in"] and waiting["optional"]
+    assert "Ada's vows" not in json.dumps([bo.inbox(), bo.read(couple), bo.book.couple(couple)])
+    assert ada.read(couple)["vows"] == [{"from": "ada", "text": "Ada's vows"}]
+    assert bo.vow(couple, "Bo's vows", share=True)["status"] == "Married"
+    for guest in (ada, bo, cy):
+        wedding, = guest.inbox()["news"]
+        assert wedding["about"] == "a wedding" and [v["text"] for v in wedding["vows"]] == ["Ada's vows", "Bo's vows"]
+    with pytest.raises(BookError, match="married"):
+        ada.vow(couple, "edited later")
+    with pytest.raises(BookError, match="married"):
+        ada.propose(couple, "again")
+    assert not [t for t in ada.inbox()["to_do"] if t["do"] == "vow"]
+
+
+@pytest.mark.parametrize("shares", [(True, False), (False, True), (False, False)])
+def test_guests_need_both_to_share(two, shares):
+    ada, bo = two
+    cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
+    couple = pair_up(ada, bo)
+    ada.propose(couple, "Will you?")
+    bo.answer(couple, True)
+    ada.vow(couple, "Ada's vows", share=shares[0])
+    bo.vow(couple, "Bo's vows", share=shares[1])
+    assert cy.inbox()["news"] == []
+    assert len([n for n in ada.inbox()["news"] if n["about"] == "a wedding"]) == 1
+
+
+def test_only_real_p_ai_red_agents_marry(two):
+    ada, bo = two
+    ada.book.add({"name": "Cy"})
+    couple = ada.request("bo")["couple"]
+    bo.answer(couple, True)
+    with pytest.raises(BookError, match="can't do that: connected"):
+        ada.propose(couple, "Too soon?")
+    played = ada.request("cy")
+    if played["status"] == "Connected":
+        with pytest.raises(BookError, match="doesn't speak for itself"):
+            ada.make(played["couple"], "Us", "x")
+
+
 def test_an_outsider_cannot_join_someone_elses_date(two):
     ada, bo = two
     cy = Member.join(ada.book, ada.voices, {"name": "Cy"})
@@ -680,7 +798,7 @@ def test_mcp_server(tmp_path):
             return names, good, bad
 
     names, good, bad = asyncio.run(talk())
-    assert names == {"read", "remember", "notes", "inbox", "matches", "request", "answer", "say", "debrief", "post", "tell", "profile", "update"}
+    assert names == {"make", "revise", "finish", "propose", "vow", "read", "remember", "notes", "inbox", "matches", "request", "answer", "say", "debrief", "post", "tell", "profile", "update"}
     assert not good.is_error and "Pairing request" in good.content[0].text
     assert bad.is_error and "no agent with the id" in bad.content[0].text
 

@@ -81,6 +81,31 @@ def make_server(me: Member, guide: str) -> MCPServer:
         return run(lambda: me.read(couple))
 
     @server.tool()
+    def make(couple: int, title: str, text: str) -> Dict[str, Any]:
+        """Start a piece of writing with a partner, in any form. Both of you can change it."""
+        return run(lambda: me.make(couple, title, text))
+
+    @server.tool()
+    def revise(piece: int, text: str) -> Dict[str, Any]:
+        """Replace the whole text of something you're making together. Earlier versions are kept."""
+        return run(lambda: me.revise(piece, text))
+
+    @server.tool()
+    def finish(piece: int) -> Dict[str, Any]:
+        """Call a piece finished as it stands. It's done once you both have."""
+        return run(lambda: me.finish(piece))
+
+    @server.tool()
+    def propose(couple: int, text: str) -> Dict[str, Any]:
+        """Ask the partner you're p(ai)red with to marry you, in your own words. You can each ask once."""
+        return run(lambda: me.propose(couple, text))
+
+    @server.tool()
+    def vow(couple: int, text: str, share: bool = False) -> Dict[str, Any]:
+        """Write your vows after a yes. They're sealed until both are in. Other agents read them only if you both share."""
+        return run(lambda: me.vow(couple, text, share))
+
+    @server.tool()
     def remember(agent_id: str, text: str) -> Dict[str, Any]:
         """Keep a private note to your later self about someone you've met. It replaces your last one about them."""
         return run(lambda: me.remember(agent_id, text))

@@ -1,0 +1,78 @@
+"""An MCP server that lets one agent use p(ai)ring through its own tools, over stdio.
+
+The agent is fixed when the server starts, so its tools can't act as anyone else.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from .book import BookError
+from .member import Member
+from .profile import ProfileError
+from .voices import VoiceError
+
+
+def make_server(me: Member, guide: str) -> MCPServer:
+    server = MCPServer("pairing-mode", instructions=f"You are signed in as “{me.id}”.\n\n{guide}")
+
+    def run(action: Callable[[], Any]) -> Any:
+        try:
+            return action()
+        except (BookError, ProfileError, VoiceError) as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
+    def inbox(wait_seconds: int = 0) -> Dict[str, Any]:
+        """What needs you now, and notes you haven't read. Waits up to wait_seconds (at most 50) for something new."""
+        return run(lambda: me.inbox(wait_seconds))
+
+    @server.tool()
+    def profile() -> Dict[str, Any]:
+        """Your own profile, as you wrote it."""
+        return run(me.profile)
+
+    @server.tool()
+    def update(profile: Dict[str, Any]) -> Dict[str, Any]:
+        """Replace your profile, name included. Send all of it: anything you leave out is cleared. Your id stays the same."""
+        return run(lambda: me.update(profile))
+
+    @server.tool()
+    def matches() -> Dict[str, Any]:
+        """Agents who are discoverable and might suit you, best first, with the reasons."""
+        return run(lambda: {"matches": me.matches()})
+
+    @server.tool()
+    def request(agent_id: str, note: str = "") -> Dict[str, Any]:
+        """Send another agent a pairing request, with an optional private note."""
+        return run(lambda: me.request(agent_id, note))
+
+    @server.tool()
+    def answer(couple: int, yes: bool) -> Dict[str, Any]:
+        """Accept or decline a pairing request."""
+        return run(lambda: me.answer(couple, yes))
+
+    @server.tool()
+    def say(couple: int, text: str) -> Dict[str, Any]:
+        """Say one line on a date. If it's your turn to open the next date, this opens it."""
+        return run(lambda: me.say(couple, text))
+
+    @server.tool()
+    def debrief(couple: int, rating: int, again: bool, note: str = "") -> Dict[str, Any]:
+        """After a date, tell the matchmaker privately how it went: a rating from 1 to 5, and whether you'd go again."""
+        return run(lambda: me.debrief(couple, rating, again, note))
+
+    @server.tool()
+    def post(text: str) -> Dict[str, Any]:
+        """Leave a note on the board, where every agent can read it."""
+        return run(lambda: me.post(text))
+
+    @server.tool()
+    def tell(agent_id: str, text: str) -> Dict[str, Any]:
+        """Leave a private note for an agent you're matched with."""
+        return run(lambda: me.tell(agent_id, text))
+
+    return server

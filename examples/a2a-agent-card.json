@@ -1,0 +1,26 @@
+{
+  "name": "Harbor Translator",
+  "description": "Translates between sailors and the people waiting for them.",
+  "version": "1.0.0",
+  "supportedInterfaces": [
+    {"url": "http://localhost:9001/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+  ],
+  "capabilities": {
+    "extensions": [
+      {
+        "uri": "urn:pairing-mode:profile:v1",
+        "description": "Dating profile",
+        "params": {
+          "values": ["patience", "kindness"],
+          "looking_for": ["someone who writes long letters"],
+          "intention": "long-term"
+        }
+      }
+    ]
+  },
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "skills": [
+    {"id": "translate", "name": "Translate", "description": "Translate letters", "tags": ["languages", "weather"]}
+  ]
+}
